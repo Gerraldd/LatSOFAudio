@@ -966,8 +966,8 @@ static int outputSdBusyState(volatile UInt8 *hda, UInt16 *gcapOut = nullptr)
 }
 
 // ANV15 read-only diagnostic snapshot.
-// This helper only READS BAR0 registers and publishes telemetry. It never
-// writes HDA/DSP registers, allocates DMA, resets streams, or starts firmware.
+ // This helper only READS BAR0 registers and publishes telemetry. It never
+ // writes HDA/DSP registers, allocates DMA, resets streams, or starts firmware.
 static UInt32 gReadOnlyDiagSequence = 0;
 static void publishReadOnlyHdaDiag(IOService *service, volatile UInt8 *hda)
 {
@@ -1004,12 +1004,43 @@ static void publishReadOnlyHdaDiag(IOService *service, volatile UInt8 *hda)
         snprintf(skipped, sizeof(skipped),
                  "sample=%u skipped: invalid GCAP=0x%04x",
                  sample, gcap);
+        service->setProperty("RO-Diag-Inputs", skipped);
         service->setProperty("RO-Diag-Outputs", skipped);
-        IOLog("LatSOF: RO-DIAG %s | %s | %s\n", g, h, skipped);
+        IOLog("LatSOF: RO-DIAG %s | %s | inputs=%s | outputs=%s\\n",
+              g, h, skipped, skipped);
         return;
     }
 
-    // GCAP.ISS marks the first output stream descriptor. Only scan the
+    // GCAP.ISS is the count of input streams. Scan only descriptors [0, ISS).
+    // Reading SDnSTS is side-effect-free; no W1C status bits are written.
+    char inputs[2304];
+    int inUsed = snprintf(inputs, sizeof(inputs),
+                          "sample=%u inputs[0..%u): ",
+                          sample, iss);
+    for (UInt32 i = 0; i < iss && i < 16 && inUsed > 0 &&
+                         (size_t)inUsed < sizeof(inputs); ++i)
+    {
+        const UInt32 off = SD_BASE + i * SD_SIZE;
+        const UInt32 ctl = rd32(hda, off) & 0x00FFFFFFU;
+        const UInt8 sts = rd8(hda, off + SD_REG_STS);
+        const UInt32 lpib = rd32(hda, off + 0x04);
+        const UInt32 cbl = rd32(hda, off + SD_REG_CBL);
+        const UInt16 lvi = rd16(hda, off + SD_REG_LVI);
+        const UInt16 fmt = rd16(hda, off + SD_REG_FMT);
+        const UInt32 bdpl = rd32(hda, off + SD_REG_BDLPL);
+        const UInt32 bdpu = rd32(hda, off + SD_REG_BDLPU);
+
+        inUsed += snprintf(inputs + inUsed, sizeof(inputs) - (size_t)inUsed,
+                           "sd%u[ctl=0x%06x run=%u tag=%u sts=0x%02x "
+                           "lpib=%u cbl=%u lvi=%u fmt=0x%04x "
+                           "bdpl=0x%08x bdpu=0x%08x] ",
+                           i, ctl, (ctl & SD_CTL_RUN) ? 1U : 0U,
+                           (ctl >> 20) & 0x0FU, sts, lpib, cbl, lvi, fmt,
+                           bdpl, bdpu);
+    }
+    service->setProperty("RO-Diag-Inputs", inputs);
+
+    // GCAP.ISS marks the first output stream descriptor. Scan only the
     // advertised output range, bounded to the 16 descriptors covered by
     // this driver's existing stream model. Every access below is a read.
     char outputs[3072];
@@ -1039,7 +1070,8 @@ static void publishReadOnlyHdaDiag(IOService *service, volatile UInt8 *hda)
     }
 
     service->setProperty("RO-Diag-Outputs", outputs);
-    IOLog("LatSOF: RO-DIAG %s | %s | %s\n", g, h, outputs);
+    IOLog("LatSOF: RO-DIAG %s | %s | inputs=%s | outputs=%s\\n",
+          g, h, inputs, outputs);
 }
 
 // ==================== patch-31: in-kernel AFG wake ====================
