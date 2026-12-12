@@ -966,8 +966,8 @@ static int outputSdBusyState(volatile UInt8 *hda, UInt16 *gcapOut = nullptr)
 }
 
 // ANV15 read-only diagnostic snapshot.
- // This helper only READS BAR0 registers and publishes telemetry. It never
- // writes HDA/DSP registers, allocates DMA, resets streams, or starts firmware.
+// This helper only READS BAR0 registers and publishes telemetry. It never
+// writes HDA/DSP registers, allocates DMA, resets streams, or starts firmware.
 static UInt32 gReadOnlyDiagSequence = 0;
 static void publishReadOnlyHdaDiag(IOService *service, volatile UInt8 *hda)
 {
@@ -1006,7 +1006,7 @@ static void publishReadOnlyHdaDiag(IOService *service, volatile UInt8 *hda)
                  sample, gcap);
         service->setProperty("RO-Diag-Inputs", skipped);
         service->setProperty("RO-Diag-Outputs", skipped);
-        IOLog("LatSOF: RO-DIAG %s | %s | inputs=%s | outputs=%s\\n",
+        IOLog("LatSOF: RO-DIAG %s | %s | inputs=%s | outputs=%s\n",
               g, h, skipped, skipped);
         return;
     }
@@ -1070,7 +1070,7 @@ static void publishReadOnlyHdaDiag(IOService *service, volatile UInt8 *hda)
     }
 
     service->setProperty("RO-Diag-Outputs", outputs);
-    IOLog("LatSOF: RO-DIAG %s | %s | inputs=%s | outputs=%s\\n",
+    IOLog("LatSOF: RO-DIAG %s | %s | inputs=%s | outputs=%s\n",
           g, h, inputs, outputs);
 }
 
