@@ -5318,7 +5318,7 @@ void LatSOFAudioDevice::jackPoll(IOTimerEventSource *sender)
 {
     // Read-only HDA telemetry every ~5 seconds. Pause while system sleep is imminent.
     static UInt32 readOnlyDiagTicks = 0;
-    if (hdaBase && !gSleepImminent)
+    if (hdaBase && !gSleepImminent && !gSleptOnce)
     {
         if (++readOnlyDiagTicks >= 10)
         {
