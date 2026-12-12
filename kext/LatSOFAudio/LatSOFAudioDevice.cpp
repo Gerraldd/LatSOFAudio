@@ -965,6 +965,83 @@ static int outputSdBusyState(volatile UInt8 *hda, UInt16 *gcapOut = nullptr)
     return 0;
 }
 
+// ANV15 read-only diagnostic snapshot.
+// This helper only READS BAR0 registers and publishes telemetry. It never
+// writes HDA/DSP registers, allocates DMA, resets streams, or starts firmware.
+static UInt32 gReadOnlyDiagSequence = 0;
+static void publishReadOnlyHdaDiag(IOService *service, volatile UInt8 *hda)
+{
+    if (!service || !hda)
+        return;
+
+    const UInt32 sample = ++gReadOnlyDiagSequence;
+    const UInt16 gcap = rd16(hda, HDA_GCAP);
+    const UInt32 gctl = rd32(hda, HDA_GCTL);
+    const UInt16 stateSts = rd16(hda, 0x0E);
+    const UInt32 intctl = rd32(hda, HDA_INTCTL);
+
+    const UInt32 iss = (gcap >> 8) & 0x0F;
+    const UInt32 oss = (gcap >> 12) & 0x0F;
+    const UInt32 total = iss + oss;
+    const bool valid = (gcap != 0x0000 && gcap != 0xFFFF &&
+                        total > 0 && total <= 16);
+
+    char g[112];
+    snprintf(g, sizeof(g),
+             "sample=%u GCAP=0x%04x valid=%u ISS=%u OSS=%u total=%u",
+             sample, gcap, valid ? 1U : 0U, iss, oss, total);
+    service->setProperty("RO-Diag-GCAP", g);
+
+    char h[112];
+    snprintf(h, sizeof(h),
+             "sample=%u GCTL=0x%08x STATESTS=0x%04x INTCTL=0x%08x",
+             sample, gctl, stateSts, intctl);
+    service->setProperty("RO-Diag-HDA", h);
+
+    if (!valid)
+    {
+        char skipped[96];
+        snprintf(skipped, sizeof(skipped),
+                 "sample=%u skipped: invalid GCAP=0x%04x",
+                 sample, gcap);
+        service->setProperty("RO-Diag-Outputs", skipped);
+        IOLog("LatSOF: RO-DIAG %s | %s | %s\n", g, h, skipped);
+        return;
+    }
+
+    // GCAP.ISS marks the first output stream descriptor. Only scan the
+    // advertised output range, bounded to the 16 descriptors covered by
+    // this driver's existing stream model. Every access below is a read.
+    char outputs[3072];
+    int used = snprintf(outputs, sizeof(outputs),
+                        "sample=%u outputs[%u..%u): ",
+                        sample, iss, (iss + oss < 16) ? iss + oss : 16);
+    for (UInt32 i = iss; i < iss + oss && i < 16 && used > 0 &&
+                         (size_t)used < sizeof(outputs); ++i)
+    {
+        const UInt32 off = SD_BASE + i * SD_SIZE;
+        const UInt32 ctl = rd32(hda, off) & 0x00FFFFFFU;
+        const UInt8 sts = rd8(hda, off + SD_REG_STS);
+        const UInt32 lpib = rd32(hda, off + 0x04);
+        const UInt32 cbl = rd32(hda, off + SD_REG_CBL);
+        const UInt16 lvi = rd16(hda, off + SD_REG_LVI);
+        const UInt16 fmt = rd16(hda, off + SD_REG_FMT);
+        const UInt32 bdpl = rd32(hda, off + SD_REG_BDLPL);
+        const UInt32 bdpu = rd32(hda, off + SD_REG_BDLPU);
+
+        used += snprintf(outputs + used, sizeof(outputs) - (size_t)used,
+                         "sd%u[ctl=0x%06x run=%u tag=%u sts=0x%02x "
+                         "lpib=%u cbl=%u lvi=%u fmt=0x%04x "
+                         "bdpl=0x%08x bdpu=0x%08x] ",
+                         i, ctl, (ctl & SD_CTL_RUN) ? 1U : 0U,
+                         (ctl >> 20) & 0x0FU, sts, lpib, cbl, lvi, fmt,
+                         bdpl, bdpu);
+    }
+
+    service->setProperty("RO-Diag-Outputs", outputs);
+    IOLog("LatSOF: RO-DIAG %s | %s | %s\n", g, h, outputs);
+}
+
 // ==================== patch-31: in-kernel AFG wake ====================
 //
 // Replaces the latsof-afgwake userland daemon (and its Login Items entry).
@@ -1286,6 +1363,9 @@ bool LatSOFAudioDevice::start(IOService *provider)
     }
     hdaBase = (volatile UInt8 *)hdaBarMap->getVirtualAddress();
     dspBase = (volatile UInt8 *)dspBarMap->getVirtualAddress();
+
+    // Initial snapshot; later snapshots run from jackPoll after AppleHDA settles.
+    publishReadOnlyHdaDiag(this, hdaBase);
 
     // ============== patch-54: PCI BAR audit (once per load) =================
     // Linux's HDA_DSP_PP_BAR(1)/SPIB_BAR(2)/DRSM_BAR(3) are NOT necessarily
@@ -5236,6 +5316,21 @@ void LatSOFAudioDevice::stop(IOService *provider)
 
 void LatSOFAudioDevice::jackPoll(IOTimerEventSource *sender)
 {
+    // Read-only HDA telemetry every ~5 seconds. Pause while system sleep is imminent.
+    static UInt32 readOnlyDiagTicks = 0;
+    if (hdaBase && !gSleepImminent)
+    {
+        if (++readOnlyDiagTicks >= 10)
+        {
+            readOnlyDiagTicks = 0;
+            publishReadOnlyHdaDiag(this, hdaBase);
+        }
+    }
+    else
+    {
+        readOnlyDiagTicks = 0;
+    }
+
     // LATITUDE FORK patch-22: wake re-init retry engine. Lives here because
     // this timer already fires every 500 ms on the workloop regardless of
     // hwReady — exactly the cadence and exclusion context needed.
