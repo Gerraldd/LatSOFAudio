@@ -2,7 +2,7 @@ name: Build LatSOFAudio (ANV15)
 
 on:
   push:
-    branches: [anv15-dev]
+    branches: [anv15-dev, anv15-readonly-diag]
   pull_request:
     branches: [anv15-dev]
   workflow_dispatch:
