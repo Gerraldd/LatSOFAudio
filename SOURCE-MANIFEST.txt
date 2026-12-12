@@ -1,0 +1,12 @@
+Files copied without source edits from the four files attached in the current conversation:
+LatSOFAudioDevice.cpp
+LatSOFAudioDevice.hpp
+LatSOFKernelAudio.cpp
+LatSOFKernelAudio.hpp
+
+Additional files created for remote CI:
+kext/build.sh
+.github/workflows/build-latsof-audio.yml
+ANV15-GITHUB-ACTIONS.md
+
+SOF firmware binary is deliberately not included.

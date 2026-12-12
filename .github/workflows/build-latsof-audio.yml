@@ -1,0 +1,101 @@
+name: Build LatSOFAudio (ANV15)
+
+on:
+  push:
+    branches: [anv15-dev]
+  pull_request:
+    branches: [anv15-dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: latsofaudio-anv15-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-kext:
+    # Native x86_64 macOS runner; avoids using the laptop's CPU/RAM.
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout driver source
+        uses: actions/checkout@v7
+
+      # Keep Intel SOF firmware in a separate private repository because the
+      # upstream LatSOFAudio repository explicitly does not redistribute it.
+      # Configure the repository variable and read-only token described in
+      # ANV15-GITHUB-ACTIONS.md. This step is skipped when no private repo is set.
+      - name: Checkout private SOF firmware
+        if: ${{ vars.SOF_FIRMWARE_REPO != '' }}
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.SOF_FIRMWARE_REPO }}
+          ref: ${{ vars.SOF_FIRMWARE_REF || 'main' }}
+          token: ${{ secrets.SOF_FIRMWARE_REPO_TOKEN }}
+          path: _sof-firmware
+          lfs: true
+
+      - name: Stage SOF firmware
+        shell: bash
+        env:
+          SOF_FIRMWARE_REPO: ${{ vars.SOF_FIRMWARE_REPO }}
+          SOF_FIRMWARE_PATH: ${{ vars.SOF_FIRMWARE_PATH || 'sof-cml.ri' }}
+        run: |
+          set -euo pipefail
+          target="kext/LatSOFAudio/Firmware/sof-cml.ri"
+          mkdir -p "$(dirname "$target")"
+          if [ -s "$target" ]; then
+            echo "Using firmware file already present in the checkout."
+          elif [ -n "$SOF_FIRMWARE_REPO" ] && [ -s "_sof-firmware/$SOF_FIRMWARE_PATH" ]; then
+            cp "_sof-firmware/$SOF_FIRMWARE_PATH" "$target"
+            echo "Staged firmware from the configured private repository."
+          else
+            echo "::error::SOF firmware is missing. Configure SOF_FIRMWARE_REPO, SOF_FIRMWARE_PATH and SOF_FIRMWARE_REPO_TOKEN, or provide the firmware file to the runner by another private method."
+            exit 1
+          fi
+          shasum -a 256 "$target"
+
+      - name: Inspect macOS SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          xcode-select -p
+          sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          echo "SDK=$sdk"
+          test -d "$sdk/System/Library/Frameworks/Kernel.framework/Headers"
+
+      - name: Build kext
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd kext
+          zsh build.sh 2>&1 | tee "$RUNNER_TEMP/LatSOFAudio-build.log"
+          cp "$RUNNER_TEMP/LatSOFAudio-build.log" LatSOFAudio-build.log
+
+      - name: Verify kext bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          kext="kext/LatSOFAudio.kext"
+          info="$kext/Contents/Info.plist"
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")
+          plutil -lint "$info"
+          test -s "$kext/Contents/MacOS/$exe"
+          file "$kext/Contents/MacOS/$exe"
+          lipo -verify_arch x86_64 "$kext/Contents/MacOS/$exe"
+          codesign --verify --deep --strict --verbose=2 "$kext"
+
+      - name: Upload kext build artifact
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: LatSOFAudio-ANV15-${{ github.sha }}
+          path: |
+            kext/LatSOFAudio.kext
+            kext/LatSOFAudio-build.log
+          if-no-files-found: warn
+          retention-days: 14
