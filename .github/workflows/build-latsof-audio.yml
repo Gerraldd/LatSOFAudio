@@ -86,7 +86,7 @@ jobs:
           plutil -lint "$info"
           test -s "$kext/Contents/MacOS/$exe"
           file "$kext/Contents/MacOS/$exe"
-          lipo -verify_arch x86_64 "$kext/Contents/MacOS/$exe"
+          lipo "$kext/Contents/MacOS/$exe" -verify_arch x86_64
           codesign --verify --deep --strict --verbose=2 "$kext"
 
       - name: Upload kext build artifact
